@@ -1,0 +1,11 @@
+BitChord Morphe patches
+
+An unofficial, independent project. It is not made, endorsed or supported by BitChord, Morphe,
+Telegram or YouTube, whose names belong to their owners.
+
+Built on:
+- Morphe Patcher, GPL-3.0, https://github.com/MorpheApp/morphe-patcher
+  Portions are provided "AS IS" by the Morphe software project. The GPLv3 section 7 terms in its
+  NOTICE apply: do not misrepresent the origin of the program, and no right to the name "Morphe".
+- BitChord, GPL-3.0, https://github.com/TeamBitChord/BitChord, the app that is patched.
+- TDLib, OpenSSL and LLVM libc++, whose licenses are in the bundle under licenses/.
