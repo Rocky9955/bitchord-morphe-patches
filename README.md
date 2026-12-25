@@ -50,7 +50,7 @@ selected, the universal one does nothing.
 
 ## Install
 
-Download `bitchord-patches-v2.4.mpp` from the [releases](https://github.com/Rocky9955/bitchord-morphe-patches/releases), then use either app.
+Download `bitchord-patches-v2.5.mpp` from the [releases](https://github.com/Rocky9955/bitchord-morphe-patches/releases), then use either app.
 
 **Morphe Manager, on the phone:** add the `.mpp` file as a patch source, select BitChord, choose the APK
 and patch it.
@@ -58,7 +58,7 @@ and patch it.
 **[Morphe Desktop](https://github.com/MorpheApp/morphe-desktop), on a computer:**
 
 ```bash
-java -jar morphe-desktop-*-all.jar patch -p bitchord-patches-v2.4.mpp BitChord-v1.12.apk
+java -jar morphe-desktop-*-all.jar patch -p bitchord-patches-v2.5.mpp BitChord-v1.12.apk
 ```
 
 Add `--striplibs arm64-v8a` for a much smaller APK. To update an installed app, sign with the same
@@ -77,6 +77,8 @@ They can also be set as patch options. Do not share an APK patched that way, as 
 - A file is not used to upgrade a playing song if it credits another artist or none, even if the
   archiver saved it for that song.
 - Telegram login and playback need an account, so the automated tests do not cover them.
+- If a future BitChord version changes its player, songs may start on YouTube and switch to lossless a moment
+  later, as before v2.5. The patch log then says "Songs next in line start as BitChord does it".
 - The universal patches skip a feature whose place in the app is gone. If a class that the Telegram
   extension uses is gone, they refuse to patch and name it.
 
@@ -93,9 +95,9 @@ scripts/fetch-apks.sh     # BitChord releases the tests patch, 750 MB
 ./gradlew buildBundle     # runs all tests, then writes dist/bitchord-patches-v2.2.mpp
 ```
 
-This builds v2.2. `telegram-fixes/build.py` tests the changes v2.4 makes to the compiled Telegram extension
-and applies them to the v2.2 release, which gives the same file as the v2.4 release. Its header lists the
-jars it needs:
+This builds v2.2. `telegram-fixes/build.py` tests the changes v2.5 makes to the compiled Telegram patch and
+its extension and applies them to the v2.2 release, which gives the same file as the v2.5 release. Its header
+lists the jars it needs:
 
 ```bash
 python3 telegram-fixes/build.py bitchord-patches-v2.2.mpp --morphe morphe-desktop-all.jar \
@@ -120,7 +122,7 @@ scripts/setup-art.sh
 | `buildSrc/` | `LegacyTransform`, the short list of edits made to the v2.1 classes |
 | `src/main/` | The universal patches and shared code |
 | `extension/` | Code the universal song info patch adds to the app |
-| `telegram-fixes/` | The changes v2.4 makes to the Telegram extension, and the script that applies them |
+| `telegram-fixes/` | The changes v2.5 makes to the Telegram patch and its extension, and the script that applies them |
 | `src/test/` | Tests that patch real BitChord releases |
 | `scripts/` | APK download and Android verifier |
 
