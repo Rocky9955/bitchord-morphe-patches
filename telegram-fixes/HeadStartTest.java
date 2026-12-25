@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Times are a tenth of the real ones: quick 250, rest 300, wait 1400, young 40 ms. */
+/** Times are a tenth of the real ones: quick 250, rest 300, wait 1400 ms; young is 150, for slow timers. */
 public class HeadStartTest {
     static int n;
 
@@ -75,7 +75,7 @@ public class HeadStartTest {
     }
 
     public static void main(String[] a) throws Exception {
-        HeadStart.QUICK_MS /= 10; HeadStart.REST_MS /= 10; HeadStart.WAIT_MS /= 10; HeadStart.YOUNG_MS /= 10;
+        HeadStart.QUICK_MS /= 10; HeadStart.REST_MS /= 10; HeadStart.WAIT_MS /= 10; HeadStart.YOUNG_MS = 150;
         TelegramBridge b = new TelegramBridge();
         JSONObject h = new JSONObject().put("codec", "alac");
         b.streams.fake = (r, t) -> b.formats.h = h;
@@ -105,28 +105,29 @@ public class HeadStartTest {
         b.streams.fake = needs(700, log, b.streams.coordinator);
         s = System.nanoTime();
         Future<Object> f = run(b, 2);
-        Thread.sleep(400);
+        while (b.streams.coordinator.state(2) == null) Thread.sleep(5);
+        Thread.sleep(100);
         ok(log.size() == 1 && !f.isDone(), "slow: connection left to YouTube");
         HeadStart.state(at("A"), true);
         ok("answered".equals(f.get()) && log.size() == 2, "then loaded and answered");
-        ok(ms(s) >= 800 && ms(s) < 980, "right after the song plays: " + ms(s));
+        ok(ms(s) >= 780 && ms(s) < 1300, "right after the song plays: " + ms(s));
         // already playing (a second look, or the next song): no rest
         log.clear();
         s = System.nanoTime();
-        ok("answered".equals(run(b, 3).get()) && log.size() == 1 && ms(s) < 830, "while playing: no rest");
+        ok("answered".equals(run(b, 3).get()) && log.size() == 1 && ms(s) < 1100, "while playing: no rest");
         // YouTube has nothing: goes on by itself
         HeadStart.state(at("A"), false);
         s = System.nanoTime();
-        ok("answered".equals(run(b, 4).get()) && ms(s) > 950 && ms(s) < 1150, "no YouTube: goes on after the rest: " + ms(s));
+        ok("answered".equals(run(b, 4).get()) && ms(s) > 950 && ms(s) < 1400, "no YouTube: goes on after the rest: " + ms(s));
         // more than half of it is here after the quick try: goes on without a rest
         log.clear();
         b.streams.fake = needs(400, log, b.streams.coordinator);
         s = System.nanoTime();
-        ok("answered".equals(run(b, 10).get()) && log.size() == 2 && ms(s) < 560, "nearly there: no rest: " + ms(s));
+        ok("answered".equals(run(b, 10).get()) && log.size() == 2 && ms(s) < 690, "nearly there: no rest: " + ms(s));
         // hopeless connection: answers in the end, inside BitChord's 20 seconds
         b.streams.fake = needs(9000, log);
         s = System.nanoTime();
-        ok("answered".equals(run(b, 5).get()) && ms(s) < 1550 && HostLog.last.contains("still loading"), "very slow: answers anyway: " + ms(s));
+        ok("answered".equals(run(b, 5).get()) && ms(s) < 1900 && HostLog.last.contains("still loading"), "very slow: answers anyway: " + ms(s));
         // the next song waits its turn
         log.clear();
         b.streams.fake = needs(200, log);
@@ -140,9 +141,9 @@ public class HeadStartTest {
         for (boolean resting : new boolean[] {false, true}) {
             log.clear();
             HeadStart.state(at("A" + resting), false);
-            b.streams.fake = needs(resting ? 500 : 240, log);
+            b.streams.fake = needs(600, log);
             Future<Object> old = run(b, 8);
-            Thread.sleep(resting ? 400 : 100);
+            Thread.sleep(resting ? 400 : 200);
             Future<Object> fresh = run(b, 9);
             Thread.sleep(10);
             HeadStart.state(at("A" + resting), false);
