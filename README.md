@@ -93,7 +93,14 @@ scripts/fetch-apks.sh     # BitChord releases the tests patch, 750 MB
 ./gradlew buildBundle     # runs all tests, then writes dist/bitchord-patches-v2.2.mpp
 ```
 
-This builds v2.2. The changes v2.4 makes to the compiled Telegram extension are not part of this build yet.
+This builds v2.2. `telegram-fixes/build.py` tests the changes v2.4 makes to the compiled Telegram extension
+and applies them to the v2.2 release, which gives the same file as the v2.4 release. Its header lists the
+jars it needs:
+
+```bash
+python3 telegram-fixes/build.py bitchord-patches-v2.2.mpp --morphe morphe-desktop-all.jar \
+  --r8 r8.jar --android android.jar --json json.jar
+```
 
 Optionally, let Android's own verifier check every patched app. This needs root, for a chroot:
 
@@ -113,6 +120,7 @@ scripts/setup-art.sh
 | `buildSrc/` | `LegacyTransform`, the short list of edits made to the v2.1 classes |
 | `src/main/` | The universal patches and shared code |
 | `extension/` | Code the universal song info patch adds to the app |
+| `telegram-fixes/` | The changes v2.4 makes to the Telegram extension, and the script that applies them |
 | `src/test/` | Tests that patch real BitChord releases |
 | `scripts/` | APK download and Android verifier |
 
