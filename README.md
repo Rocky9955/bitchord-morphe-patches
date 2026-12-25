@@ -50,7 +50,7 @@ selected, the universal one does nothing.
 
 ## Install
 
-Download `bitchord-patches-v2.2.mpp` from the [releases](https://github.com/Rocky9955/bitchord-morphe-patches/releases), then use either app.
+Download `bitchord-patches-v2.4.mpp` from the [releases](https://github.com/Rocky9955/bitchord-morphe-patches/releases), then use either app.
 
 **Morphe Manager, on the phone:** add the `.mpp` file as a patch source, select BitChord, choose the APK
 and patch it.
@@ -58,7 +58,7 @@ and patch it.
 **[Morphe Desktop](https://github.com/MorpheApp/morphe-desktop), on a computer:**
 
 ```bash
-java -jar morphe-desktop-*-all.jar patch -p bitchord-patches-v2.2.mpp BitChord-v1.12.apk
+java -jar morphe-desktop-*-all.jar patch -p bitchord-patches-v2.4.mpp BitChord-v1.12.apk
 ```
 
 Add `--striplibs arm64-v8a` for a much smaller APK. To update an installed app, sign with the same
@@ -92,6 +92,8 @@ scripts/fetch-apks.sh     # BitChord releases the tests patch, 750 MB
 ```bash
 ./gradlew buildBundle     # runs all tests, then writes dist/bitchord-patches-v2.2.mpp
 ```
+
+This builds v2.2. The changes v2.4 makes to the compiled Telegram extension are not part of this build yet.
 
 Optionally, let Android's own verifier check every patched app. This needs root, for a chroot:
 
