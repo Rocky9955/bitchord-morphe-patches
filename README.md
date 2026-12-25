@@ -50,7 +50,7 @@ selected, the universal one does nothing.
 
 ## Install
 
-Download `bitchord-patches-v2.5.mpp` from the [releases](https://github.com/Rocky9955/bitchord-morphe-patches/releases), then use either app.
+Download `bitchord-patches-v2.6.mpp` from the [releases](https://github.com/Rocky9955/bitchord-morphe-patches/releases), then use either app.
 
 **Morphe Manager, on the phone:** add the `.mpp` file as a patch source, select BitChord, choose the APK
 and patch it.
@@ -58,7 +58,7 @@ and patch it.
 **[Morphe Desktop](https://github.com/MorpheApp/morphe-desktop), on a computer:**
 
 ```bash
-java -jar morphe-desktop-*-all.jar patch -p bitchord-patches-v2.5.mpp BitChord-v1.12.apk
+java -jar morphe-desktop-*-all.jar patch -p bitchord-patches-v2.6.mpp BitChord-v1.12.apk
 ```
 
 Add `--striplibs arm64-v8a` for a much smaller APK. To update an installed app, sign with the same
@@ -74,8 +74,9 @@ They can also be set as patch options. Do not share an APK patched that way, as 
 
 ## Known limitations
 
-- A file is not used to upgrade a playing song if it credits another artist or none, even if the
-  archiver saved it for that song.
+- A file named otherwise than BitChord names the song, say in romaji or English instead of Japanese, or under
+  another artist, is found only once an archiver has linked the two. Titles in both scripts, like
+  `踊り子 - Odoriko`, are found by themselves.
 - Telegram login and playback need an account, so the automated tests do not cover them.
 - If a future BitChord version changes its player, songs may start on YouTube and switch to lossless a moment
   later, as before v2.5. The patch log then says "Songs next in line start as BitChord does it".
@@ -95,8 +96,8 @@ scripts/fetch-apks.sh     # BitChord releases the tests patch, 750 MB
 ./gradlew buildBundle     # runs all tests, then writes dist/bitchord-patches-v2.2.mpp
 ```
 
-This builds v2.2. `telegram-fixes/build.py` tests the changes v2.5 makes to the compiled Telegram patch and
-its extension and applies them to the v2.2 release, which gives the same file as the v2.5 release. Its header
+This builds v2.2. `telegram-fixes/build.py` tests the changes v2.6 makes to the compiled Telegram patches
+and their extension and applies them to the v2.2 release, which gives the same file as the v2.6 release. Its header
 lists the jars it needs:
 
 ```bash
@@ -122,7 +123,8 @@ scripts/setup-art.sh
 | `buildSrc/` | `LegacyTransform`, the short list of edits made to the v2.1 classes |
 | `src/main/` | The universal patches and shared code |
 | `extension/` | Code the universal song info patch adds to the app |
-| `telegram-fixes/` | The changes v2.5 makes to the Telegram patch and its extension, and the script that applies them |
+| `telegram-fixes/` | The changes v2.6 makes to the Telegram patches and their extension, and the script that applies them |
+| `instructions.md`, `tools/` | How to fix the patches for a new BitChord version, written for AI agents, and what helps with it |
 | `src/test/` | Tests that patch real BitChord releases |
 | `scripts/` | APK download and Android verifier |
 
@@ -138,6 +140,7 @@ stand in for future versions.
 1. Add its APK to `scripts/fetch-apks.sh` and its version to the tests.
 2. If the tests of the regular patches pass, add the version to `BitChordTargets.pinned`.
 3. If a universal patch logs a skipped hook, its name says what changed in the app.
+4. Follow [instructions.md](instructions.md) for the steps, the pitfalls and how to keep songs starting fast.
 
 ## License
 
