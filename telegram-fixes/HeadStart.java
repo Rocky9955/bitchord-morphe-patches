@@ -76,11 +76,12 @@ public final class HeadStart {
     private static final class Wait {
         final Thread thread = Thread.currentThread();
         final long began = SystemClock.elapsedRealtime();
-        final String title;
+        final String title, track;
         boolean skipped;
 
-        Wait(String title) {
-            this.title = title;
+        Wait(JSONObject row) {
+            title = row.optString("title");
+            track = row.optString("id");
         }
 
         long left() {
@@ -101,7 +102,7 @@ public final class HeadStart {
                         return thread;
                     });
 
-    private static String current;
+    private static volatile String current;
     private static volatile String currentTitle = "";
     private static boolean playing;
     private static long stopped;
@@ -122,7 +123,7 @@ public final class HeadStart {
         }
         long head = Math.min(size, HEAD);
         boolean arrived = false;
-        Wait wait = new Wait(row.optString("title"));
+        Wait wait = new Wait(row);
         synchronized (waits) {
             waits.add(wait);
         }
@@ -172,7 +173,7 @@ public final class HeadStart {
         long need = Math.min(size, HEAD);
         // The song that plays comes first; BitChord waits for that of the next one.
         TelegramStreamCoordinator.Consumer how =
-                sameSong(wait.title, currentTitle) || !playing()
+                isCurrent(wait) || !playing()
                         ? TelegramStreamCoordinator.Consumer.PREVIEW
                         : TelegramStreamCoordinator.Consumer.DOWNLOAD;
         Future<?> loading = start(bridge, file, need, how);
@@ -356,7 +357,7 @@ public final class HeadStart {
                 for (Wait wait : waits)
                     if (!wait.skipped
                             && now - wait.began > YOUNG_MS
-                            && !sameSong(wait.title, currentTitle)) {
+                            && !isCurrent(wait)) {
                         wait.skipped = true;
                         wait.thread.interrupt();
                     }
@@ -365,17 +366,16 @@ public final class HeadStart {
         if (isPlaying) Preload.next(player);
     }
 
-    /** Titles of the same song in two catalogues: 'Koino Uta (feat. X)' and 'Koino Uta feat. X'. */
-    static boolean sameSong(String a, String b) {
-        String x = letters(a), y = letters(b);
-        return !x.isEmpty() && !y.isEmpty() && (x.startsWith(y) || y.startsWith(x));
-    }
-
-    private static String letters(String title) {
-        StringBuilder kept = new StringBuilder();
-        title.codePoints()
-                .filter(Character::isLetterOrDigit)
-                .forEach(c -> kept.appendCodePoint(Character.toLowerCase(c)));
-        return kept.toString();
+    /**
+     * Whether this lookup is for the song that was chosen. The archiver's link between the two says so
+     * for certain, and is all there is when a file is named in romaji or in English.
+     */
+    private static boolean isCurrent(Wait wait) {
+        TelegramBridge bridge = TelegramBridge.instance;
+        String id = current;
+        ArchiveMappings.Entry linked =
+                bridge == null || id == null ? null : bridge.archiveMappings.get(id);
+        return linked != null && linked.trackId().equals(wait.track)
+                || Titles.same(currentTitle, wait.title);
     }
 }

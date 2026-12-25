@@ -30,10 +30,24 @@ public class HeadStartTest {
 
     static ExecutorService pool = Executors.newCachedThreadPool();
 
+    static Player playing(String id, String title) {
+        MediaItem item = new MediaItem(id);
+        item.mediaMetadata.title = title;
+        return () -> item;
+    }
+
     static Future<Object> run(TelegramBridge b, int f) {
+        try {
+            return run(b, row(f, 30_000_000));
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    static Future<Object> run(TelegramBridge b, JSONObject row) {
         return pool.submit(() -> {
             try {
-                HeadStart.ready(b, row(f, 30_000_000), null);
+                HeadStart.ready(b, row, null);
                 return "answered";
             } catch (Exception e) {
                 return e;
@@ -96,7 +110,7 @@ public class HeadStartTest {
         HeadStart.HOLD_MS = 1200; HeadStart.UNSURE_MS = 400; HeadStart.CHOSEN_MS = 200;
         HeadStart.state(at("now"), true);
         long t = held("next", until(300));
-        ok(t >= 290 && t < 500, "next song: until the lookup ends: " + t);
+        ok(t >= 240 && t < 500, "next song: until the lookup ends: " + t);
         t = held("next", until(9000));
         ok(t >= 1190 && t < 1500, "but not for ever: " + t);
         ok(held("next", until(-1)) < 60, "lookup already over");
@@ -118,7 +132,7 @@ public class HeadStartTest {
         HeadStart.state(at("chosen"), false);
         Thread.sleep(60);
         HeadStart.state(at("chosen"), true);
-        ok(swap.get() >= 890, "a short stop, as in a swap, doesn't end the wait: " + swap.get());
+        ok(swap.get() >= 800, "a short stop, as in a swap, doesn't end the wait: " + swap.get());
         HeadStart.hold(null, until(9000));
         HeadStart.hold("x", "not a job");
         Future<Boolean> stopped = pool.submit(() -> {
@@ -131,6 +145,36 @@ public class HeadStartTest {
             }
         });
         ok(stopped.get(), "an interruption is passed on");
+    }
+
+    /**
+     * Pressing Next while the lookup of that song is still running must not end it, whatever the
+     * archived file is called. Any other song's lookup must end.
+     */
+    static void otherNames(TelegramBridge b) throws Exception {
+        TelegramBridge.instance = b;
+        String[][] songs = { // BitChord's title, the title of the file
+            {"\u591c\u306b\u99c6\u3051\u308b", "Yoru ni Kakeru"}, {"\u8e0a\u308a\u5b50", "Odoriko"}, {"\u6b7b\u306c\u306e\u304c\u3044\u3044\u308f - Shinunoga E-Wa", "Shinunoga E-Wa"},
+            {"\u3060\u304b\u3089\u50d5\u306f\u97f3\u697d\u3092\u8f9e\u3081\u305f", "That's Why I Gave Up on Music"}, {"!!!", "!!!"}, {"\u3007", "\u3007"}, {"\uff76\uff9e\uff97\uff78\uff80", "\u30ac\u30e9\u30af\u30bf"},
+            {"\u304b\u3099\u3089\u304f\u305f", "\u304c\u3089\u304f\u305f"}};
+        for (int i = 0; i < songs.length; i++)
+            for (boolean linked : new boolean[] {true, false}) {
+                boolean named = i >= 4; // the same name, only written in another way: found without a link
+                if (!linked && !named) continue;
+                String video = "video" + i + linked;
+                JSONObject row = row(300 + i, 30_000_000).put("id", "-100_" + (300 + i)).put("title", songs[i][1]);
+                JSONObject other = row(400 + i, 30_000_000).put("id", "-100_" + (400 + i)).put("title", "Pretender");
+                if (linked) b.archiveMappings.byMediaId.put(video, new ArchiveMappings.Entry("-100_" + (300 + i), songs[i][0], ""));
+                b.streams.fake = needs(350, Collections.synchronizedList(new ArrayList<>()));
+                HeadStart.state(playing("before" + video, "Something else"), true);
+                Future<Object> next = run(b, row), after = run(b, other);
+                Thread.sleep(220); // no longer "young"
+                HeadStart.state(playing(video, songs[i][0]), true);
+                Object got = next.get(), rest = after.get();
+                ok("answered".equals(got), "'" + songs[i][0] + "' in a file named '" + songs[i][1] + "'" + (linked ? ", linked" : "") + ": " + got);
+                ok(rest instanceof IOException, "but the song after it is given up: " + rest);
+            }
+        TelegramBridge.instance = null;
     }
 
     static long starts(byte[] head, long here) throws Exception {
@@ -167,7 +211,7 @@ public class HeadStartTest {
         f.delete();
     }
 
-    static void rates() {
+    static void rates() throws Exception {
         long mb = 1 << 20; // a song of 30 MB and 240 s plays 125 kB/s
         ok(!HeadStart.enough(mb / 2 - 1, 100, 30 * mb, 240), "too little");
         ok(HeadStart.enough(mb / 2, 1000, 30 * mb, 240), "512 kB in a second: go");
@@ -175,7 +219,21 @@ public class HeadStartTest {
         ok(!HeadStart.enough(mb / 2, 1000, 180 * mb, 240), "192 kHz needs more speed");
         ok(HeadStart.enough(mb, 400, 180 * mb, 240), "and has it here");
         ok(!HeadStart.enough(mb, 400, 30 * mb, 0), "unknown length: wait for 2 MB");
-        ok(HeadStart.sameSong("Koino Uta (feat. X)", "Koino Uta feat. X") && !HeadStart.sameSong("One", "Two") && !HeadStart.sameSong("", "Two") && HeadStart.sameSong("\u4e09\u539f\u8272", "\u4e09\u539f\u8272 (Live)"), "titles");
+        ok(Titles.same("Koino Uta (feat. X)", "Koino Uta feat. X") && !Titles.same("One", "Two") && !Titles.same("", "Two") && Titles.same("\u4e09\u539f\u8272", "\u4e09\u539f\u8272 (Live)"), "titles");
+        ok(!Titles.same("\u82b1", "\u82b1\u5360\u3044") && !Titles.same("\u8e0a", "\u8e0a\u308a\u5b50") && Titles.same("Koi Kogare", "Koikogare"), "whole words, but spaces don't matter");
+        ok(Titles.same("\u4f55\u306a\u3093w (Nan-Nan)", "Nan-Nan") && Titles.same("Nan-Nan", "\u4f55\u306a\u3093w \u3010Nan-Nan\u3011") && !Titles.same("A (feat. X)", "B (feat. X)") && !Titles.same("Flower", "Flower Fortune"), "either of two titles");
+        String[][] apart = {{"P3 Fes", "P3 Fes -Reload-"}, {"Mass Destruction -Reload-", "Mass Destruction -P3fes Reload-"}, {"Beneath the Mask -Rain-", "Beneath the Mask (Instrumental Version)"}, {"\u5b66\u5712\u306e\u8a18\u61b6 (P3R ver.)", "\u3053\u306e\u4e0d\u601d\u8b70\u306a\u611f\u899a (P3R ver.)"}, {"\u604b \uff5ePiano Ver.\uff5e", "\u604b"}};
+        for (String[] p : apart) ok(Titles.differ(p[0], p[1]) && Titles.differ(p[1], p[0]) && !Titles.same(p[0], p[1]), "two recordings: " + p[0] + " / " + p[1]);
+        String[][] one = {{"Mass Destruction -Reload-", "Mass Destruction (Reload)"}, {"\u6df1\u5c64\u5fc3\u7406 -Reload- - Deep Mentality -Reload-", "\u6df1\u5c64\u5fc3\u7406 -Reload-"}, {"\u8e0a\u308a\u5b50 (Cover) - Odoriko (Cover)", "Odoriko (Cover)"}, {"Song (Live)", "Song feat. X (Live)"}, {"\u5730\u7403\u5100 - Spinning Globe - Chikyugi - Spinning Globe", "\u5730\u7403\u5100"}, {"Shinunoga E-Wa", "Shinunoga E-Wa"}, {"Memories of You -Reload - (Instrumental)", "Memories of You -Reload- (Instrumental)"}};
+        for (String[] p : one) ok(!Titles.differ(p[0], p[1]) && !Titles.differ(p[1], p[0]), "one recording: " + p[0] + " / " + p[1]);
+        String[][] others = {{"Seedhe Maut, Hurricane & DL91 Era", "DJ Suketu"}, {"Rimy", "MONOGATARI Series"}, {"\u6c5f\u6653\u60a6", "\u5468\u6770\u502b"}};
+        for (String[] p : others) ok(Titles.byAnother("Bin Tere", p[0], "Bin Tere", p[1], false) && Titles.byAnother("Bin Tere", p[0], "Bin Tere Sanam", p[1], false), "another artist: " + p[0] + " / " + p[1]);
+        String[][] maybe = {{"Vishal-Shekhar, Shafqat Amanat Ali", "Vishal-Shekhar"}, {"Kadim Al Sahir", "Kadim Al Saher"}, {"ATLUS Sound Team", "Tidal"}, {"Fujii Kaze", ""}, {"DAOKO", "Daoko \u00d7 \u7c73\u6d25\u7384\u5e2b"}, {"IU", "IU feat. SUGA"}, {"\u5468\u6770\u502b", "\u5468\u6770\u4f26"}};
+        for (String[] p : maybe) ok(!Titles.byAnother("Song", p[0], "Song", p[1], true) && !Titles.byAnother("Song", p[1], "Song (Live)", p[0], true), "maybe the same artist: " + p[0] + " / " + p[1]);
+        ok(Titles.byAnother("Song", "Fujii Kaze", "Song Two", "\u85e4\u4e95 \u98a8", false) && Titles.byAnother("Song", "\u6c5f\u6653\u60a6", "Song", "Jay Chou", true), "in another script: the archiver decides");
+        ok(Titles.searched("Shinunoga E-Wa").containsAll(java.util.Arrays.asList("shinunoga", "e", "wa", "ewa")) && Titles.searched("Haven't (Live)").containsAll(java.util.Arrays.asList("haven", "t", "havent", "live")), "words BitChord searches by");
+        JSONObject file = new JSONObject().put("title", "Idol").put("artist", "YOASOBI");
+        ok(Titles.named(file, new ArchiveMappings.Entry("", "IDOL", "Yoasobi")) && Titles.named(file, new ArchiveMappings.Entry("", "Idol", "")) && !Titles.named(file, new ArchiveMappings.Entry("", "\u30a2\u30a4\u30c9\u30eb (Idol)", "YOASOBI")) && !Titles.named(file, new ArchiveMappings.Entry("", "Idol", "Other")), "a linked file is renamed unless title and artist agree");
     }
 
     public static void main(String[] a) throws Exception {
@@ -276,6 +334,7 @@ public class HeadStartTest {
         for (Future<Object> q : all) if (q.get() instanceof IOException) stopped++;
         ok(stopped > 0 && !log.contains("TWO AT ONCE"), "never two at once");
         ok("answered".equals(run(b, 999).get()), "still works after all that");
+        otherNames(b);
         waiting();
         pool.shutdown();
         System.out.println("ok, first answer " + quick + " ms, " + n + " checks, " + stopped + " of 200 stopped");

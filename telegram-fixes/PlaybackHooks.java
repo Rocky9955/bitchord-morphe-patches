@@ -24,11 +24,16 @@ public final class PlaybackHooks {
      * Between asking and taking, HeadStart.hold() may wait for Telegram's.
      */
     public static void waitForTelegram(BytecodePatchContext context) {
-        MutableMethod found = null;
-        for (MutableMethod method : context.mutableClassDefBy(SERVICE).getMethods())
-            if (method.getName().endsWith("resolveWithModulePriority")
-                    && method.getImplementation() != null) found = method;
-        if (found != null && insert(found))
+        boolean inserted = false;
+        try {
+            for (MutableMethod method : context.mutableClassDefBy(SERVICE).getMethods())
+                if (!inserted
+                        && method.getName().endsWith("resolveWithModulePriority")
+                        && method.getImplementation() != null) inserted = insert(method);
+        } catch (RuntimeException changed) {
+            // Everything else works without this hook, so it must not stop the patch.
+        }
+        if (inserted)
             System.out.println("Songs next in line wait for their Telegram copy");
         else System.out.println("Songs next in line start as BitChord does it: its player changed");
     }

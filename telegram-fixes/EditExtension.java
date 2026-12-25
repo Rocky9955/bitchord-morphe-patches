@@ -22,11 +22,13 @@ import java.util.Set;
 
 /**
  * Edits the compiled Telegram extension of v2.2: EditExtension in.dex added.dex out.dex, where
- * added.dex holds HeadStart and PieceOrder. Stops when the code isn't what it expects.
+ * added.dex holds HeadStart, Preload, PieceOrder and Titles. Stops when the code isn't what it expects.
  */
 public class EditExtension {
     static final String P = "Lapp/bitchord/telegram/";
     static final String JSON = "Lorg/json/JSONObject;";
+    static final String SONG = "Lcom/music/bitchord/data/model/Song;";
+    static final String TARGET = "Lcom/music/bitchord/data/sources/TrackMatcher$Target;";
     static final String PLAYER = "Landroidx/media3/common/Player;";
     static final String FUTURE = "Ljava/util/concurrent/CompletableFuture;";
     static final String TIME_UNIT = "Ljava/util/concurrent/TimeUnit;";
@@ -45,7 +47,7 @@ public class EditExtension {
             check(names.add(c.getType()), c.getType() + " is already there");
             pool.internClass(c);
         }
-        check(edits == 4, edits + " of 4 edits made");
+        check(edits == 8, edits + " of 8 edits made");
         pool.writeTo(new FileDataStore(new File(args[2])));
     }
 
@@ -59,6 +61,16 @@ public class EditExtension {
                 return edit(c, "onState", 2, EditExtension::reportState);
             case "TelegramStreamCoordinator;":
                 return edit(c, "winner", 1, EditExtension::servePiecesInOrder);
+            case "TelegramMatch;":
+                return edit(
+                        edit(c, "accepts", 4, EditExtension::tellRecordingsApart),
+                        "filter",
+                        2,
+                        EditExtension::lookAtTheArtist);
+            case "ArchiveMappings;":
+                return edit(c, "apply", 2, EditExtension::renameLinkedFiles);
+            case "ArchiveMappings$Entry;":
+                return edit(c, "<init>", 7, EditExtension::storeWordsAsSearched);
             default:
                 return c;
         }
@@ -230,6 +242,97 @@ public class EditExtension {
         code.replaceInstruction(
                 at + 3, new BuilderInstruction21t(Opcode.IF_EQZ, result, otherwise));
         code.removeInstruction(at + 2);
+    }
+
+    /**
+     * apply() gave a linked file BitChord's title only if the two were too different for
+     * TelegramMatch.accepts(). BitChord itself is stricter, and looks at the artist too.
+     */
+    static void renameLinkedFiles(Method method, MutableMethodImplementation code) {
+        int at = find(code, P + "TelegramMatch;->accepts(Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;I)Z");
+        int row = code.getRegisterCount() - 2, entry = row + 1;
+        check(entry < 16 && code.getInstructions().get(0).getOpcode() == Opcode.IF_EQZ, "apply()");
+        code.replaceInstruction(
+                at,
+                new BuilderInstruction35c(
+                        Opcode.INVOKE_STATIC,
+                        2,
+                        row,
+                        entry,
+                        0,
+                        0,
+                        0,
+                        new ImmutableMethodReference(
+                                P + "Titles;",
+                                "named",
+                                List.of(JSON, P + "ArchiveMappings$Entry;"),
+                                "Z")));
+    }
+
+    /** accepts(wanted, seconds, got, length) starts with: if (Titles.differ(wanted, got)) return false. */
+    static void tellRecordingsApart(Method method, MutableMethodImplementation code) {
+        int wanted = code.getRegisterCount() - 4, got = wanted + 2;
+        check(wanted > 0 && got < 16, "registers of accepts()");
+        code.addInstruction(0, new BuilderInstruction35c(
+                Opcode.INVOKE_STATIC,
+                2,
+                wanted,
+                got,
+                0,
+                0,
+                0,
+                new ImmutableMethodReference(
+                        P + "Titles;", "differ", List.of("Ljava/lang/String;", "Ljava/lang/String;"), "Z")));
+        code.addInstruction(1, new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        code.addInstruction(2, new BuilderInstruction21t(Opcode.IF_EQZ, 0, code.newLabelForIndex(2)));
+        code.addInstruction(3, new BuilderInstruction11n(Opcode.CONST_4, 0, 0));
+        code.addInstruction(4, new BuilderInstruction11x(Opcode.RETURN, 0));
+    }
+
+    /** In filter(), accepts(target.title, target.durationSec, song.title, seconds) becomes Titles.fits(). */
+    static void lookAtTheArtist(Method method, MutableMethodImplementation code) {
+        int at = find(code, P + "TelegramMatch;->accepts(Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;I)Z");
+        int seconds = ((FiveRegisterInstruction) code.getInstructions().get(at)).getRegisterF();
+        Instruction title = code.getInstructions().get(at - 1), wanted = code.getInstructions().get(at - 3);
+        check(reference(code, at - 1).equals(SONG + "->title:Ljava/lang/String;")
+                && reference(code, at - 3).equals(TARGET + "->title:Ljava/lang/String;"), "filter()");
+        int song = ((TwoRegisterInstruction) title).getRegisterB();
+        int target = ((TwoRegisterInstruction) wanted).getRegisterB();
+        code.replaceInstruction(at, new BuilderInstruction35c(
+                Opcode.INVOKE_STATIC,
+                3,
+                target,
+                song,
+                seconds,
+                0,
+                0,
+                new ImmutableMethodReference(P + "Titles;", "fits", List.of(TARGET, SONG, "I"), "Z")));
+    }
+
+    /** A link was stored under 'e' and 'wa' for 'E-Wa', but BitChord searches for 'ewa'. */
+    static void storeWordsAsSearched(Method method, MutableMethodImplementation code) {
+        int changed = 0;
+        for (int k = 0; k < code.getInstructions().size(); k++)
+            if (reference(code, k).equals(P + "TrackNames;->words(Ljava/lang/String;)Ljava/util/List;")) {
+                int text = ((FiveRegisterInstruction) code.getInstructions().get(k)).getRegisterC();
+                code.replaceInstruction(
+                        k,
+                        new BuilderInstruction35c(
+                                Opcode.INVOKE_STATIC,
+                                1,
+                                text,
+                                0,
+                                0,
+                                0,
+                                0,
+                                new ImmutableMethodReference(
+                                        P + "Titles;",
+                                        "searched",
+                                        List.of("Ljava/lang/String;"),
+                                        "Ljava/util/List;")));
+                changed++;
+            }
+        check(changed == 2, "words of a link");
     }
 
     static int find(MutableMethodImplementation code, String reference) {

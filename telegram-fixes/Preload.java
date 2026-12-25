@@ -57,7 +57,7 @@ final class Preload {
             last = id;
             String title = PlaybackPolicy.text(item.mediaMetadata.title);
             String artist = PlaybackPolicy.text(item.mediaMetadata.artist);
-            if (!title.isEmpty()) worker.execute(() -> load(title, artist));
+            if (!title.isEmpty()) worker.execute(() -> load(id, title, artist));
         } catch (Throwable ignored) {
             // The song is then loaded when it starts.
         }
@@ -73,7 +73,28 @@ final class Preload {
         loadingFile = file;
     }
 
-    private static void load(String title, String artist) {
+    /** The file that the archiver saved for this song, whatever its title is. */
+    private static JSONObject linked(TelegramBridge bridge, String id) {
+        ArchiveMappings.Entry entry = bridge.archiveMappings.get(id);
+        try {
+            return entry == null ? null : bridge.resolveTrack(entry.trackId());
+        } catch (Exception gone) {
+            return null;
+        }
+    }
+
+    private static JSONObject search(TelegramBridge bridge, String title, String artist)
+            throws Exception {
+        // Guests are named in one catalogue and not in another; BitChord leaves them out too.
+        String plain = GUESTS.matcher(title).replaceAll(" ").trim();
+        for (String words : new String[] {plain + " " + TrackNames.primaryArtist(artist), plain}) {
+            JSONObject found = LegendMatch.match(plain, artist, "", bridge.searchTracks(words, true));
+            if (found != null) return bridge.resolveTrack(found.getString("id"));
+        }
+        return null;
+    }
+
+    private static void load(String id, String title, String artist) {
         TelegramBridge bridge = TelegramBridge.instance;
         if (bridge == null || !bridge.ready()) return;
         try {
@@ -81,13 +102,8 @@ final class Preload {
                 if (i >= 40) return;
                 Thread.sleep(250);
             }
-            // Guests are named in one catalogue and not in another; BitChord leaves them out too.
-            String plain = GUESTS.matcher(title).replaceAll(" ").trim();
-            JSONObject found = null;
-            for (String words : new String[] {plain + " " + TrackNames.primaryArtist(artist), plain})
-                if (found == null)
-                    found = LegendMatch.match(plain, artist, "", bridge.searchTracks(words, true));
-            JSONObject row = found == null ? null : bridge.resolveTrack(found.getString("id"));
+            JSONObject row = linked(bridge, id);
+            if (row == null) row = search(bridge, title, artist);
             if (row == null || row.optInt("file") <= 0) return;
             int file = row.optInt("file");
             long size = row.optLong("size"), began = System.nanoTime(), bytes = 0;
