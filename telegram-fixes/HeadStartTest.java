@@ -52,16 +52,19 @@ public class HeadStartTest {
         java.util.Map<Integer, Integer> had = new ConcurrentHashMap<>();
         AtomicInteger active = new AtomicInteger();
         return (r, t) -> {
+            // One that was just stopped may take a moment to end.
+            for (int i = 0; i < 20 && active.get() > 0; i++) Thread.sleep(5);
             if (active.incrementAndGet() > 1) log.add("TWO AT ONCE");
             log.add("load " + r.fileId);
             try {
                 int left = millis - had.getOrDefault(r.fileId, 0);
                 long s = System.nanoTime();
-                try {
-                    Thread.sleep(Math.min(left, t));
-                } finally {
-                    had.merge(r.fileId, (int) ((System.nanoTime() - s) / 1000000), Integer::sum);
+                int before = had.getOrDefault(r.fileId, 0);
+                // Telegram reports as it goes, and what has arrived stays.
+                for (long gone = 0; gone < Math.min(left, t); gone = (System.nanoTime() - s) / 1000000) {
+                    had.put(r.fileId, before + (int) gone);
                     if (c != null) c.states.put(r.fileId, new TelegramStreamCoordinator.State(r.limit * had.get(r.fileId) / millis));
+                    Thread.sleep(5);
                 }
                 if (left > t) throw new SocketTimeoutException("x");
             } finally {
@@ -74,7 +77,109 @@ public class HeadStartTest {
         return (System.nanoTime() - from) / 1000000;
     }
 
+
+    interface Try { void run() throws Exception; }
+
+    static long held(String video, kotlinx.coroutines.Job lookup) {
+        long s = System.nanoTime();
+        HeadStart.hold(video, lookup);
+        return ms(s);
+    }
+
+    static kotlinx.coroutines.Job until(long millis) {
+        long end = System.nanoTime() + millis * 1000000;
+        return () -> System.nanoTime() < end;
+    }
+
+    /** The next song waits for Telegram, the chosen one doesn't, and nobody waits for long. */
+    static void waiting() throws Exception {
+        HeadStart.HOLD_MS = 1200; HeadStart.UNSURE_MS = 400; HeadStart.CHOSEN_MS = 200;
+        HeadStart.state(at("now"), true);
+        long t = held("next", until(300));
+        ok(t >= 290 && t < 500, "next song: until the lookup ends: " + t);
+        t = held("next", until(9000));
+        ok(t >= 1190 && t < 1500, "but not for ever: " + t);
+        ok(held("next", until(-1)) < 60, "lookup already over");
+        HeadStart.speed = 1e6;
+        t = held("now", until(9000));
+        ok(t >= 190 && t < 400, "the chosen song: a moment: " + t);
+        ok(held("now", until(50)) < 150, "or less, when Telegram is quick");
+        HeadStart.speed = 1e5;
+        ok(held("now", until(9000)) < 60, "slow connection: first answer wins");
+        Future<Long> f = pool.submit(() -> held("chosen", until(9000)));
+        Thread.sleep(150);
+        HeadStart.state(at("chosen"), false);
+        ok(f.get() < 350, "chosen meanwhile: no more waiting: " + f.get());
+        t = held("other", until(9000));
+        ok(t >= 390 && t < 700, "nothing plays: a short while: " + t);
+        HeadStart.state(at("chosen"), true);
+        Future<Long> swap = pool.submit(() -> held("later", until(900)));
+        Thread.sleep(600); // longer than UNSURE_MS
+        HeadStart.state(at("chosen"), false);
+        Thread.sleep(60);
+        HeadStart.state(at("chosen"), true);
+        ok(swap.get() >= 890, "a short stop, as in a swap, doesn't end the wait: " + swap.get());
+        HeadStart.hold(null, until(9000));
+        HeadStart.hold("x", "not a job");
+        Future<Boolean> stopped = pool.submit(() -> {
+            Thread.currentThread().interrupt();
+            try {
+                held("other", until(9000));
+                return false;
+            } catch (Throwable e) {
+                return e instanceof java.io.InterruptedIOException && Thread.interrupted();
+            }
+        });
+        ok(stopped.get(), "an interruption is passed on");
+    }
+
+    static long starts(byte[] head, long here) throws Exception {
+        java.io.File f = java.io.File.createTempFile("head", "");
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "rw")) {
+            r.write(head);
+            return HeadStart.musicStarts(r, here);
+        } finally {
+            f.delete();
+        }
+    }
+
+    static byte[] bytes(Object... parts) throws Exception {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream d = new java.io.DataOutputStream(o);
+        for (Object p : parts) if (p instanceof String) d.writeBytes((String) p); else if (p instanceof Integer) d.writeInt((Integer) p); else d.write(new byte[(int) (long) (Long) p]);
+        return o.toByteArray();
+    }
+
+    static void covers() throws Exception {
+        ok(starts(bytes("fLaC", 34, 34L, 0x06000000 | 5000, 5000L, 0x81000000 | 100, 100L, 0xfff8, 50L), 6000) == 4 + 38 + 5004 + 104, "FLAC with a cover");
+        ok(starts(bytes("fLaC", 34, 34L, 0x06000000 | 3000000, 2000L), 2042) == 4 + 38 + 3000004, "cover not here yet: its length is known");
+        ok(starts(bytes("fLaC", 34, 34L, 0x06000000 | 9000000, 2000L), 2042) == 0, "absurdly large: taken as it is");
+        ok(starts(bytes(32, "ftyp", 24L, 5000, "moov", 4992L, 90000, "mdat", 100L), 5200) == 5032, "MP4");
+        ok(starts(bytes(32, "ftyp", 24L, 700000, "moov", 2000L), 2040) == 700032, "MP4, cover not here yet");
+        ok(starts(bytes("RIFF", 5, "WAVE", 90L), 100) == 0 && starts(bytes(0L), 0) == 0 && starts(bytes(5, "ftyp", 90L), 98) == 0, "others: nothing to tell");
+        // a cover of 3 MB: asks for more than 2 MB before it answers
+        java.io.File f = java.io.File.createTempFile("cover", "");
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { o.write(bytes("fLaC", 34, 34L, 0x86000000 | 3000000, 100000L)); }
+        TelegramBridge b = new TelegramBridge();
+        List<Long> asked = Collections.synchronizedList(new ArrayList<>());
+        b.streams.fake = (r, t) -> { asked.add(r.limit); Thread.sleep(60); TelegramStreamCoordinator.State s = new TelegramStreamCoordinator.State(r.limit); s.path = f.getPath(); b.streams.coordinator.states.put(r.fileId, s); };
+        ok("answered".equals(run(b, 40).get()) && asked.equals(java.util.Arrays.asList(2097152L, 3000046L + 524288)), "large cover: " + asked);
+        f.delete();
+    }
+
+    static void rates() {
+        long mb = 1 << 20; // a song of 30 MB and 240 s plays 125 kB/s
+        ok(!HeadStart.enough(mb / 2 - 1, 100, 30 * mb, 240), "too little");
+        ok(HeadStart.enough(mb / 2, 1000, 30 * mb, 240), "512 kB in a second: go");
+        ok(!HeadStart.enough(mb / 2, 2000, 30 * mb, 240), "256 kB/s: wait for 2 MB");
+        ok(!HeadStart.enough(mb / 2, 1000, 180 * mb, 240), "192 kHz needs more speed");
+        ok(HeadStart.enough(mb, 400, 180 * mb, 240), "and has it here");
+        ok(!HeadStart.enough(mb, 400, 30 * mb, 0), "unknown length: wait for 2 MB");
+        ok(HeadStart.sameSong("Koino Uta (feat. X)", "Koino Uta feat. X") && !HeadStart.sameSong("One", "Two") && !HeadStart.sameSong("", "Two") && HeadStart.sameSong("\u4e09\u539f\u8272", "\u4e09\u539f\u8272 (Live)"), "titles");
+    }
+
     public static void main(String[] a) throws Exception {
+        rates(); covers();
         HeadStart.QUICK_MS /= 10; HeadStart.REST_MS /= 10; HeadStart.WAIT_MS /= 10; HeadStart.YOUNG_MS = 150;
         TelegramBridge b = new TelegramBridge();
         JSONObject h = new JSONObject().put("codec", "alac");
@@ -105,7 +210,7 @@ public class HeadStartTest {
         b.streams.fake = needs(700, log, b.streams.coordinator);
         s = System.nanoTime();
         Future<Object> f = run(b, 2);
-        while (b.streams.coordinator.state(2) == null) Thread.sleep(5);
+        Thread.sleep(300);
         Thread.sleep(100);
         ok(log.size() == 1 && !f.isDone(), "slow: connection left to YouTube");
         HeadStart.state(at("A"), true);
@@ -117,8 +222,9 @@ public class HeadStartTest {
         ok("answered".equals(run(b, 3).get()) && log.size() == 1 && ms(s) < 1100, "while playing: no rest");
         // YouTube has nothing: goes on by itself
         HeadStart.state(at("A"), false);
+        b.streams.fake = needs(900, log, b.streams.coordinator);
         s = System.nanoTime();
-        ok("answered".equals(run(b, 4).get()) && ms(s) > 950 && ms(s) < 1400, "no YouTube: goes on after the rest: " + ms(s));
+        ok("answered".equals(run(b, 4).get()) && ms(s) > 1120 && ms(s) < 1700, "no YouTube: goes on after the rest: " + ms(s));
         // more than half of it is here after the quick try: goes on without a rest
         log.clear();
         b.streams.fake = needs(400, log, b.streams.coordinator);
@@ -170,6 +276,7 @@ public class HeadStartTest {
         for (Future<Object> q : all) if (q.get() instanceof IOException) stopped++;
         ok(stopped > 0 && !log.contains("TWO AT ONCE"), "never two at once");
         ok("answered".equals(run(b, 999).get()), "still works after all that");
+        waiting();
         pool.shutdown();
         System.out.println("ok, first answer " + quick + " ms, " + n + " checks, " + stopped + " of 200 stopped");
     }

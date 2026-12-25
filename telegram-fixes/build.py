@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Make bitchord-patches-v2.4.mpp from bitchord-patches-v2.2.mpp.
+"""Make bitchord-patches-v2.5.mpp from bitchord-patches-v2.2.mpp.
 
-The Telegram extension only exists in compiled form in this repository, so v2.4 edits it:
-EditExtension.java changes four methods, HeadStart.java and PieceOrder.java are added.
+The Telegram patch and its extension only exist in compiled form in this repository, so v2.5 edits them:
+EditExtension.java changes four methods of the extension; HeadStart.java, Preload.java and PieceOrder.java
+are added to it. EditPatch.java makes the patch also call PlaybackHooks.java, which adds one hook to
+BitChord's player.
 
 Needs JDK 21, and these jars:
   --morphe   morphe-desktop-*-all.jar   https://github.com/MorpheApp/morphe-desktop/releases
@@ -23,20 +25,29 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 EXTENSION = "extensions/telegram.mpe"
 MANIFEST = "META-INF/MANIFEST.MF"
+PATCHES = "classes.dex"
+PATCH = "app/bitchord/patches/TelegramPatchKt.class"
+HOOKS = "app/bitchord/patches/PlaybackHooks.class"
+ASM = ("--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED")
 
-# Just enough of the classes around HeadStart to compile and test it.
+# Just enough of the classes around HeadStart and Preload to compile them.
 STUBS = {
-    "android/os/SystemClock": """
-        public class SystemClock {
-            public static long elapsedRealtime() { return System.nanoTime() / 1000000; }
-        }""",
+    "androidx/media3/common/MediaMetadata": """
+        public final class MediaMetadata { public CharSequence title, artist; }""",
     "androidx/media3/common/MediaItem": """
         public final class MediaItem {
             public final String mediaId;
-            public MediaItem(String id) { mediaId = id; }
+            public MediaMetadata mediaMetadata = new MediaMetadata();
+            public MediaItem(String id) { mediaId = id; mediaMetadata.title = id; }
         }""",
     "androidx/media3/common/Player": """
-        public interface Player { MediaItem getCurrentMediaItem(); }""",
+        public interface Player {
+            MediaItem getCurrentMediaItem();
+            default MediaItem getMediaItemAt(int index) { return null; }
+            default int getNextMediaItemIndex() { return -1; }
+            default boolean isPlaying() { return false; }
+        }""",
+    "kotlinx/coroutines/Job": "public interface Job { boolean isActive(); }",
     "org/drinkless/tdlib/TdApi": """
         public class TdApi {
             public static class File {}
@@ -51,9 +62,10 @@ STUBS = {
         }""",
     "app/bitchord/telegram/TelegramStreamCoordinator": """
         final class TelegramStreamCoordinator {
-            enum Consumer { PREVIEW }
+            enum Consumer { PREVIEW, DOWNLOAD }
             static final class State {
                 final long prefix;
+                String path;
                 State(long prefix) { this.prefix = prefix; }
                 long prefixAt(long at) { return prefix - at; }
             }
@@ -80,24 +92,59 @@ STUBS = {
             org.json.JSONObject get(String id) { return h; }
         }""",
     "app/bitchord/telegram/TelegramBridge": """
-        class TelegramBridge {
+        public final class TelegramBridge {
+            static volatile TelegramBridge instance;
             TelegramStreams streams = new TelegramStreams();
             FormatProbe formats = new FormatProbe();
             int warmed;
             void warmTrack(org.json.JSONObject row) { warmed++; }
+            public boolean ready() { return false; }
+            public java.util.List<org.json.JSONObject> searchTracks(String query, boolean background)
+                    throws Exception { return null; }
+            public org.json.JSONObject resolveTrack(String id) throws Exception { return null; }
         }""",
     "app/bitchord/telegram/HostLog": """
         class HostLog {
-            static String last = "";
+            static volatile String last = "";
             static void d(String s) { last = s; }
         }""",
+}
+
+# The parts of Android and of the extension that only the test replaces, and only Preload needs.
+FOR_TEST = {
+    "android/os/SystemClock": """
+        public class SystemClock {
+            public static long elapsedRealtime() { return System.nanoTime() / 1000000; }
+        }""",
+    "android/os/Looper": """
+        public class Looper {
+            private static final Looper MAIN = new Looper();
+            public static Looper myLooper() { return null; }
+            public static Looper getMainLooper() { return MAIN; }
+        }""",
+    "app/bitchord/telegram/Preload": """
+        class Preload {
+            static void giveWay(int file) {}
+            static void next(androidx.media3.common.Player player) {}
+        }""",
+}
+FOR_PRELOAD = {
+    "app/bitchord/telegram/LegendMatch": """
+        final class LegendMatch {
+            static org.json.JSONObject match(String title, String artist, String length,
+                    java.util.List<org.json.JSONObject> rows) { return null; }
+        }""",
+    "app/bitchord/telegram/TrackNames": """
+        final class TrackNames { static String primaryArtist(String artist) { return artist; } }""",
+    "app/bitchord/telegram/PlaybackPolicy": """
+        public final class PlaybackPolicy { static String text(CharSequence value) { return ""; } }""",
 }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("source", type=Path, help="bitchord-patches-v2.2.mpp")
-    parser.add_argument("output", type=Path, nargs="?", default=Path("bitchord-patches-v2.4.mpp"))
+    parser.add_argument("output", type=Path, nargs="?", default=Path("bitchord-patches-v2.5.mpp"))
     for name in ("morphe", "r8", "android", "json"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--java-home", type=Path, default=os.environ.get("JAVA_HOME"))
@@ -112,38 +159,61 @@ def main():
 
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
-        sources = []
-        for name, body in STUBS.items():
-            path = work / "stubs" / (name + ".java")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f"package {name.rpartition('/')[0].replace('/', '.')};\n{body}\n", "utf-8")
-            sources.append(path)
-        classes, tool = work / "classes", work / "tool"
-        sources += [HERE / (n + ".java") for n in ("HeadStart", "PieceOrder", "HeadStartTest")]
-        run("javac", "--release", "17", "-d", classes, "-cp", args.json, *sources)
-        run("java", "-cp", classpath(classes, args.json), "app.bitchord.telegram.HeadStartTest")
+        tool = work / "tool"
 
-        added = sorted((classes / "app/bitchord/telegram").glob("HeadStart*.class"))
-        added = [c for c in added if not c.name.startswith("HeadStartTest")]
-        added.append(classes / "app/bitchord/telegram/PieceOrder.class")
-        run("java", "-cp", args.r8, "com.android.tools.r8.D8", "--release", "--min-api", "26",
-            "--lib", args.android, "--classpath", classes, "--output", work, *added)
+        def compile_with(stubs, folder, names, *jars):
+            sources = [HERE / (name + ".java") for name in names]
+            for name, body in stubs.items():
+                path = work / (folder + "-stubs") / (name + ".java")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"package {name.rpartition('/')[0].replace('/', '.')};\n{body}\n", "utf-8")
+                sources.append(path)
+            run("javac", "--release", "17", "-d", work / folder, "-cp", classpath(*jars), *sources)
+            return work / folder
+
+        def dex(folder, classes, library):
+            out = work / (folder + "-dex")
+            out.mkdir()
+            run("java", "-cp", args.r8, "com.android.tools.r8.D8", "--release", "--min-api", "26",
+                "--lib", args.android, "--classpath", library, "--output", out, *classes)
+            return out / "classes.dex"
+
+        tested = compile_with(STUBS | FOR_TEST, "test", ("HeadStart", "PieceOrder", "HeadStartTest"), args.json)
+        run("java", "-cp", classpath(tested, args.json), "app.bitchord.telegram.HeadStartTest")
+
+        ours = ("HeadStart", "PieceOrder", "Preload")
+        built = compile_with(STUBS | FOR_PRELOAD, "app", ours, args.android, args.json)
+        added = sorted(
+            c for c in (built / "app/bitchord/telegram").glob("*.class") if c.stem.split("$")[0] in ours
+        )
+        extension = dex("app", added, built)
+        hooks = compile_with({}, "patch", ("PlaybackHooks",), args.morphe)
+        hook_class = hooks / HOOKS
+        patch = dex("patch", [hook_class], args.morphe)
 
         with zipfile.ZipFile(args.source) as bundle:
-            (work / "in.dex").write_bytes(bundle.read(EXTENSION))
-        run("javac", "-d", tool, "-cp", args.morphe, HERE / "EditExtension.java")
-        run("java", "-cp", classpath(tool, args.morphe), "EditExtension",
-            work / "in.dex", work / "classes.dex", work / "out.dex")
+            for name, file in ((EXTENSION, "in.dex"), (PATCHES, "patches.dex"), (PATCH, "in.class")):
+                (work / file).write_bytes(bundle.read(name))
+        run("javac", *ASM, "-d", tool, "-cp", args.morphe, HERE / "EditExtension.java", HERE / "EditPatch.java")
+        tools = classpath(tool, args.morphe)
+        run("java", "-cp", tools, "EditExtension", work / "in.dex", extension, work / "out.dex")
+        run("java", *ASM, "-cp", tools, "EditPatch",
+            work / "patches.dex", patch, work / "patches-out.dex", work / "in.class", work / "out.class")
+        changed = {EXTENSION: "out.dex", PATCHES: "patches-out.dex", PATCH: "out.class"}
 
         with zipfile.ZipFile(args.source) as bundle, zipfile.ZipFile(args.output, "w") as out:
             for item in bundle.infolist():
                 data = bundle.read(item)
-                if item.filename == EXTENSION:
-                    data = (work / "out.dex").read_bytes()
+                if item.filename in changed:
+                    data = (work / changed[item.filename]).read_bytes()
                 elif item.filename == MANIFEST:
                     assert data.count(b"Version: v2.2\r\n") == 1, "not v2.2"
-                    data = data.replace(b"Version: v2.2\r\n", b"Version: v2.4\r\n")
+                    data = data.replace(b"Version: v2.2\r\n", b"Version: v2.5\r\n")
                 out.writestr(copy.copy(item), data, compress_type=item.compress_type)
+                if item.filename == PATCH:
+                    also = copy.copy(item)
+                    also.filename = also.orig_filename = HOOKS
+                    out.writestr(also, hook_class.read_bytes(), compress_type=item.compress_type)
     print(args.output, hashlib.sha256(args.output.read_bytes()).hexdigest())
 
 

@@ -1,5 +1,6 @@
 package app.bitchord.telegram;
 
+import android.os.Looper;
 import android.os.SystemClock;
 
 import androidx.media3.common.MediaItem;
@@ -9,12 +10,20 @@ import org.drinkless.tdlib.TdApi;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.RandomAccessFile;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+
+import kotlinx.coroutines.Job;
 
 /**
  * Holds the answer to "where is this song?" until its opening bytes are on the phone.
@@ -25,10 +34,20 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>On a good connection the opening bytes are here before YouTube answers. On a slow one, loading
  * them would only hold YouTube up, so it gets the connection to itself until the song plays.
+ *
+ * <p>For a song that is only next in line there is no hurry, so BitChord waits for Telegram's answer
+ * ({@link #hold}) and the song is lossless from its first sound. {@link Preload} has the opening of
+ * the next song ready for a listener who doesn't let the current one finish.
  */
-final class HeadStart {
-    /** The first of the pieces BitChord reads a stream in; it starts playing once it has it. */
+public final class HeadStart {
+    /** The first of the pieces BitChord reads a stream in; with this much any song can start. */
     static final long HEAD = 2L * 1024 * 1024;
+
+    /** This much will do when the rest arrives much faster than it is played. */
+    static final long FIRST = 512L * 1024;
+
+    /** Covers inside a file come before its music; a file with more than this is taken as it is. */
+    static final long MOST_COVER = 8L * 1024 * 1024;
 
     /** Longer than this and YouTube starts the song sooner. */
     static long QUICK_MS = 2500;
@@ -42,10 +61,27 @@ final class HeadStart {
     /** A wait this young may belong to the song that was just chosen. */
     static long YOUNG_MS = 400;
 
+    /** How long to wait for the lookup of a song that is only next in line. */
+    static long HOLD_MS = 12000;
+
+    /** The same while nothing plays: it may be the song that was just chosen. */
+    static long UNSURE_MS = 1500;
+
+    /** And for the song that was chosen: a moment less than YouTube usually takes. */
+    static long CHOSEN_MS = 900;
+
+    /** Bytes per second; below this YouTube is not kept waiting. */
+    static final double FAST = 400_000;
+
     private static final class Wait {
         final Thread thread = Thread.currentThread();
         final long began = SystemClock.elapsedRealtime();
+        final String title;
         boolean skipped;
+
+        Wait(String title) {
+            this.title = title;
+        }
 
         long left() {
             return Math.max(1, WAIT_MS - (SystemClock.elapsedRealtime() - began));
@@ -57,8 +93,21 @@ final class HeadStart {
     /** One song's opening at a time: BitChord also looks up the songs that come next. */
     private static final ReentrantLock line = new ReentrantLock(true);
 
+    private static final ExecutorService loaders =
+            Executors.newCachedThreadPool(
+                    task -> {
+                        Thread thread = new Thread(task, "Telegram opening");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+
     private static String current;
+    private static volatile String currentTitle = "";
     private static boolean playing;
+    private static long stopped;
+
+    /** Bytes per second that the last opening came in at. */
+    static volatile double speed;
 
     private HeadStart() {}
 
@@ -73,19 +122,20 @@ final class HeadStart {
         }
         long head = Math.min(size, HEAD);
         boolean arrived = false;
-        Wait wait = new Wait();
+        Wait wait = new Wait(row.optString("title"));
         synchronized (waits) {
             waits.add(wait);
         }
+        Preload.giveWay(file);
         try {
             if (line.tryLock(wait.left(), TimeUnit.MILLISECONDS))
                 try {
                     boolean started = playing();
-                    arrived = load(bridge, file, head, started ? wait.left() : QUICK_MS);
+                    arrived = load(bridge, row, wait, started ? wait.left() : QUICK_MS);
                     if (!arrived && !started) {
                         // With half of it here, the rest comes sooner than YouTube would.
                         if (have(bridge, file) < head / 2) rest();
-                        arrived = load(bridge, file, head, wait.left());
+                        arrived = load(bridge, row, wait, wait.left());
                     }
                 } finally {
                     line.unlock();
@@ -102,32 +152,121 @@ final class HeadStart {
             }
         }
         long took = SystemClock.elapsedRealtime() - wait.began;
-        if (took >= 100)
-            HostLog.d(
-                    "Unofficial Telegram "
-                            + (arrived ? "had the start of '" : "is still loading '")
-                            + row.optString("title")
-                            + "' after "
-                            + took
-                            + "ms");
+        HostLog.d(
+                "Unofficial Telegram "
+                        + (arrived ? "had the start of '" : "is still loading '")
+                        + wait.title
+                        + "' after "
+                        + took
+                        + "ms ("
+                        + have(bridge, file) / 1024
+                        + " kB)");
         return header != null ? header : bridge.formats.get(row.optString("id"));
     }
 
     /** Whether the opening bytes arrived in time; what did arrive stays on the phone. */
-    private static boolean load(TelegramBridge bridge, int file, long head, long millis)
+    private static boolean load(TelegramBridge bridge, JSONObject row, Wait wait, long millis)
             throws Exception {
+        int file = row.optInt("file"), seconds = row.optInt("duration");
+        long size = row.optLong("size"), began = SystemClock.elapsedRealtime();
+        long need = Math.min(size, HEAD);
+        // The song that plays comes first; BitChord waits for that of the next one.
+        TelegramStreamCoordinator.Consumer how =
+                sameSong(wait.title, currentTitle) || !playing()
+                        ? TelegramStreamCoordinator.Consumer.PREVIEW
+                        : TelegramStreamCoordinator.Consumer.DOWNLOAD;
+        Future<?> loading = start(bridge, file, need, how);
         try {
-            bridge.streams.download(
-                    new TdApi.DownloadFile(file, 30, 0, head, false),
-                    TelegramStreamCoordinator.Consumer.PREVIEW,
-                    millis);
-            return true;
-        } catch (SocketTimeoutException slow) {
-            return false;
+            while (true) {
+                boolean done = loading.isDone();
+                long here = have(bridge, file);
+                long took = SystemClock.elapsedRealtime() - began;
+                long music = musicStarts(bridge, file, here);
+                if (enough(here - music, took, size, seconds)) {
+                    if (took > 100) speed = here * 1000.0 / took;
+                    return true;
+                }
+                if (done || here >= need) {
+                    if (done) loading.get();
+                    if (took > 100) speed = here * 1000.0 / took;
+                    long more = Math.min(size, music + FIRST);
+                    if (more <= need) return true;
+                    // A large cover filled what is here.
+                    loading.cancel(true);
+                    loading = start(bridge, file, need = more, how);
+                }
+                if (took >= millis) return false;
+                Thread.sleep(Math.min(25, millis - took));
+            }
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof SocketTimeoutException) return false;
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw failed;
+        } finally {
+            loading.cancel(true);
         }
     }
 
-    private static long have(TelegramBridge bridge, int file) {
+    private static Future<?> start(
+            TelegramBridge bridge, int file, long bytes, TelegramStreamCoordinator.Consumer how) {
+        return loaders.submit(
+                () -> {
+                    bridge.streams.download(
+                            new TdApi.DownloadFile(file, 30, 0, bytes, false),
+                            how,
+                            WAIT_MS * 2);
+                    return null;
+                });
+    }
+
+    /** With this much music here after this long, does the download stay ahead of the player? */
+    static boolean enough(long music, long took, long size, int seconds) {
+        if (music < FIRST || seconds <= 0) return false;
+        // What was here from the start says nothing about the connection; the last song does.
+        double rate = took < 50 ? speed : music * 1000.0 / took;
+        return rate >= Math.max(3.0 * size / seconds, FAST);
+    }
+
+    static long musicStarts(TelegramBridge bridge, int file, long here) {
+        TelegramStreamCoordinator.State state = bridge.streams.coordinator.state(file);
+        if (here < 64 * 1024 || state == null || state.path == null || state.path.isEmpty()) return 0;
+        try (RandomAccessFile bytes = new RandomAccessFile(state.path, "r")) {
+            return musicStarts(bytes, Math.min(here, bytes.length()));
+        } catch (IOException unreadable) {
+            return 0;
+        }
+    }
+
+    /**
+     * Where the music starts in a FLAC or MP4 file, as far as its first bytes tell: a cover that
+     * isn't completely here yet still says how long it is. 0 when there is nothing to tell.
+     */
+    static long musicStarts(RandomAccessFile bytes, long here) throws IOException {
+        bytes.seek(0);
+        long at = 0;
+        if (here >= 8 && bytes.readInt() == 0x664c6143) { // "fLaC", then blocks: last?, type, length
+            at = 4;
+            while (at + 4 <= here) {
+                bytes.seek(at);
+                int block = bytes.readInt();
+                at += 4 + (block & 0xffffff);
+                if (block < 0) break;
+            }
+        } else {
+            while (at + 8 <= here) {
+                bytes.seek(at);
+                long length = bytes.readInt() & 0xffffffffL;
+                int type = bytes.readInt();
+                if (at == 0 && type != 0x66747970) return 0; // "ftyp"
+                if (type == 0x6d646174 || length < 8) break; // "mdat"
+                at += length;
+            }
+        }
+        return at > MOST_COVER ? 0 : at;
+    }
+
+    static long have(TelegramBridge bridge, int file) {
         TelegramStreamCoordinator.State state = bridge.streams.coordinator.state(file);
         return state == null ? 0 : state.prefixAt(0);
     }
@@ -135,6 +274,12 @@ final class HeadStart {
     private static boolean playing() {
         synchronized (waits) {
             return playing;
+        }
+    }
+
+    static boolean busy() {
+        synchronized (waits) {
+            return !waits.isEmpty();
         }
     }
 
@@ -148,23 +293,89 @@ final class HeadStart {
         }
     }
 
+    /**
+     * BitChord has asked YouTube and Telegram for this song and is about to take the first answer.
+     * Waits for Telegram's while there is no hurry: long if the song is only next in line, a moment if
+     * it was chosen. The wait ends at once when the lookup finds nothing.
+     */
+    public static void hold(String videoId, Object lookup) {
+        try {
+            if (videoId == null
+                    || !(lookup instanceof Job)
+                    || Looper.myLooper() == Looper.getMainLooper()) return;
+            Job telegram = (Job) lookup;
+            long began = SystemClock.elapsedRealtime(), held;
+            synchronized (waits) {
+                while (telegram.isActive()) {
+                    long left = patience(videoId, began) - SystemClock.elapsedRealtime();
+                    if (left <= 0) break;
+                    waits.wait(Math.min(left, 20));
+                }
+                held = SystemClock.elapsedRealtime() - began;
+            }
+            if (held >= 20)
+                HostLog.d("Unofficial Telegram was waited for " + held + "ms (" + videoId + ")");
+        } catch (InterruptedException stopped) {
+            // The player gave up this load and starts another. Going on would settle for YouTube.
+            Thread.currentThread().interrupt();
+            HeadStart.<RuntimeException>rethrow(new InterruptedIOException("No longer wanted"));
+        }
+    }
+
+    /** BitChord's method declares no exceptions, as Kotlin has none to declare; its caller expects this one. */
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void rethrow(Throwable failure) throws T {
+        throw (T) failure;
+    }
+
+    /** Until when a lookup that began then is waited for. */
+    private static long patience(String videoId, long began) {
+        if (current == null) return 0;
+        if (!videoId.equals(current)) {
+            long end = began + HOLD_MS;
+            return playing ? end : Math.min(end, Math.max(began, stopped) + UNSURE_MS);
+        }
+        return speed == 0 || speed >= FAST ? began + CHOSEN_MS : 0;
+    }
+
     /** The player started, stopped or moved to another song. Runs on the player's thread. */
     static void state(Player player, boolean isPlaying) {
         MediaItem item = player == null ? null : player.getCurrentMediaItem();
         String id = item == null ? null : item.mediaId;
         long now = SystemClock.elapsedRealtime();
         synchronized (waits) {
+            if (playing && !isPlaying) stopped = now;
             playing = isPlaying;
-            if (isPlaying) waits.notifyAll();
+            waits.notifyAll();
             // Swapping a better copy in is a move too, to the same song.
-            if (id == null || id.equals(current)) return;
-            current = id;
-            // Another song was chosen: stop loading the start of the ones asked for before it.
-            for (Wait wait : waits)
-                if (!wait.skipped && now - wait.began > YOUNG_MS) {
-                    wait.skipped = true;
-                    wait.thread.interrupt();
-                }
+            if (id != null && !id.equals(current)) {
+                current = id;
+                CharSequence title = item.mediaMetadata == null ? null : item.mediaMetadata.title;
+                currentTitle = title == null ? "" : title.toString();
+                // Another song was chosen: stop loading the start of the ones asked for before it.
+                for (Wait wait : waits)
+                    if (!wait.skipped
+                            && now - wait.began > YOUNG_MS
+                            && !sameSong(wait.title, currentTitle)) {
+                        wait.skipped = true;
+                        wait.thread.interrupt();
+                    }
+            }
         }
+        if (isPlaying) Preload.next(player);
+    }
+
+    /** Titles of the same song in two catalogues: 'Koino Uta (feat. X)' and 'Koino Uta feat. X'. */
+    static boolean sameSong(String a, String b) {
+        String x = letters(a), y = letters(b);
+        return !x.isEmpty() && !y.isEmpty() && (x.startsWith(y) || y.startsWith(x));
+    }
+
+    private static String letters(String title) {
+        StringBuilder kept = new StringBuilder();
+        title.codePoints()
+                .filter(Character::isLetterOrDigit)
+                .forEach(c -> kept.appendCodePoint(Character.toLowerCase(c)));
+        return kept.toString();
     }
 }
