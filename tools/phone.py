@@ -19,6 +19,11 @@ import org.json.JSONObject;
 final class TelegramMatch { static boolean accepts(String a, Integer b, String c, int d) { return false; } }
 final class Titles { static boolean same(String a, String b) { return false; } }
 final class TrackNames { static List<String> words(String a) { return null; } }
+final class Picks {
+    static final String ID = "", STORE = "";
+    static JSONObject forBitChord(JSONObject a) { return null; }
+    static boolean show(String a, org.json.JSONArray b) { return false; }
+}
 interface IndexStore {
     static String text(JSONObject a) { return null; }
     static boolean matches(String a, List<String> b) { return false; }
