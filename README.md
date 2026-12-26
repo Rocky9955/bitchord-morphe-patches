@@ -125,6 +125,7 @@ scripts/setup-art.sh
 | `extension/` | Code the universal song info patch adds to the app |
 | `telegram-fixes/` | The changes v2.6 makes to the Telegram patches and their extension, and the script that applies them |
 | `instructions.md`, `tools/` | How to fix the patches for a new BitChord version, written for AI agents, and what helps with it |
+| `docs/performance/` | A flamegraph of BitChord and how long songs take to start |
 | `src/test/` | Tests that patch real BitChord releases |
 | `scripts/` | APK download and Android verifier |
 
