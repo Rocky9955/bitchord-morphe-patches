@@ -22,7 +22,7 @@ import java.util.Set;
 
 /**
  * Edits the compiled Telegram extension of v2.2: EditExtension in.dex added.dex out.dex, where
- * added.dex holds HeadStart, Preload, PieceOrder and Titles. Stops when the code isn't what it expects.
+ * added.dex holds HeadStart, Preload, PieceOrder, Titles and Picks. Stops when the code isn't what it expects.
  */
 public class EditExtension {
     static final String P = "Lapp/bitchord/telegram/";
@@ -47,14 +47,20 @@ public class EditExtension {
             check(names.add(c.getType()), c.getType() + " is already there");
             pool.internClass(c);
         }
-        check(edits == 8, edits + " of 8 edits made");
+        check(edits == 10, edits + " of 10 edits made");
         pool.writeTo(new FileDataStore(new File(args[2])));
     }
 
     static ClassDef edit(ClassDef c) {
         switch (c.getType().substring(c.getType().lastIndexOf('/') + 1)) {
             case "TelegramBridge;":
-                return edit(c, "message", 3, EditExtension::loadMessageFirst);
+                return edit(
+                        edit(c, "message", 3, EditExtension::loadMessageFirst),
+                        "syncMappingsFromServer",
+                        0,
+                        EditExtension::askForPicks);
+            case "TelegramLifecycle;":
+                return edit(c, "onActivityResumed", 1, EditExtension::askForPicks);
             case "InternalAddon;":
                 return edit(c, "body", 2, EditExtension::waitForOpening);
             case "PlaybackPolicy;":
@@ -192,6 +198,21 @@ public class EditExtension {
                                 JSON)));
         code.addInstruction(
                 at + 1, new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, header));
+    }
+
+    /** The method starts with Picks.check(). */
+    static void askForPicks(Method method, MutableMethodImplementation code) {
+        code.addInstruction(
+                0,
+                new BuilderInstruction35c(
+                        Opcode.INVOKE_STATIC,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        new ImmutableMethodReference(P + "Picks;", "check", List.of(), "V")));
     }
 
     /** onState(player, playing) starts with HeadStart.state(player, playing). */

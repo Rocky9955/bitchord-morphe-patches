@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Make bitchord-patches-v2.6.mpp from bitchord-patches-v2.2.mpp.
+"""Make bitchord-patches-v2.7.mpp from bitchord-patches-v2.2.mpp.
 
-The Telegram patch and its extension only exist in compiled form in this repository, so v2.6 edits them:
-EditExtension.java changes eight methods of the extension; HeadStart.java, Preload.java, PieceOrder.java and
-Titles.java are added to it. EditPatch.java makes both patches also call PlaybackHooks.java, which adds one
+The Telegram patch and its extension only exist in compiled form in this repository, so v2.7 edits them:
+EditExtension.java changes ten methods of the extension; HeadStart.java, Preload.java, PieceOrder.java,
+Titles.java and Picks.java are added to it. EditPatch.java makes both patches also call PlaybackHooks.java, which adds one
 hook to BitChord's player.
 
 Needs JDK 21, and these jars:
@@ -95,6 +95,9 @@ STUBS = {
     "app/bitchord/telegram/TelegramBridge": """
         public final class TelegramBridge {
             static volatile TelegramBridge instance;
+            public final android.content.Context context = null;
+            final java.io.File home = new java.io.File(System.getProperty("java.io.tmpdir"), "picks-test");
+            final MissingWebhook missingWebhook = new MissingWebhook();
             TelegramStreams streams = new TelegramStreams();
             FormatProbe formats = new FormatProbe();
             final ArchiveMappings archiveMappings = new ArchiveMappings();
@@ -123,6 +126,31 @@ STUBS = {
             }
             final java.util.Map<String, Entry> byMediaId = new java.util.concurrent.ConcurrentHashMap<>();
             Entry get(String mediaId) { return mediaId == null ? null : byMediaId.get(mediaId); }
+            final java.util.List<Entry> put = new java.util.ArrayList<>();
+            int putAll(java.util.Collection<Entry> entries) { put.addAll(entries); return entries.size(); }
+        }""",
+    "app/bitchord/telegram/ArchiveEventStream": """
+        final class ArchiveEventStream {
+            static final class ArchiveEvent {
+                private final org.json.JSONObject from;
+                private ArchiveEvent(org.json.JSONObject from) { this.from = from; }
+                static ArchiveEvent fromJson(org.json.JSONObject o) {
+                    return o.optString("media_id").isEmpty() ? null : new ArchiveEvent(o);
+                }
+                ArchiveMappings.Entry toMappingEntry() {
+                    return from.optLong("tdlib_msg_id") == 0 ? null
+                            : new ArchiveMappings.Entry(from.optString("media_id"), from.optString("title"),
+                                    from.optString("artists"));
+                }
+            }
+        }""",
+    "app/bitchord/telegram/MissingWebhook": """
+        final class MissingWebhook {
+            String url = "", token = "";
+            boolean enabled() { return !url.isEmpty(); }
+            String url() { return url; }
+            String token() { return token; }
+            static String mappingsUrl(String url) { return url + "/mappings"; }
         }""",
     "app/bitchord/telegram/TrackNames": """
         public final class TrackNames {
@@ -155,12 +183,36 @@ FOR_TEST = {
             public static Looper myLooper() { return null; }
             public static Looper getMainLooper() { return MAIN; }
         }""",
+    "android/content/Context": """
+        public class Context {
+            public static final int MODE_PRIVATE = 0;
+            public final java.util.Map<String, String> saved = new java.util.concurrent.ConcurrentHashMap<>();
+            public SharedPreferences getSharedPreferences(String name, int mode) {
+                return new SharedPreferences() {
+                    public String getString(String key, String other) { return saved.getOrDefault(name + "/" + key, other); }
+                    public Editor edit() {
+                        return new Editor() {
+                            public Editor putString(String key, String value) { saved.put(name + "/" + key, value); return this; }
+                            public void apply() {}
+                        };
+                    }
+                };
+            }
+        }""",
+    "android/content/SharedPreferences": """
+        public interface SharedPreferences {
+            String getString(String key, String other);
+            Editor edit();
+            interface Editor { Editor putString(String key, String value); void apply(); }
+        }""",
     "app/bitchord/telegram/Preload": """
         class Preload {
             static void giveWay(int file) {}
             static void next(androidx.media3.common.Player player) {}
         }""",
 }
+BRIDGE = "app/bitchord/telegram/TelegramBridge"
+FOR_TEST[BRIDGE] = STUBS[BRIDGE].replace("context = null", "context = new android.content.Context()")
 FOR_PRELOAD = {
     "app/bitchord/telegram/LegendMatch": """
         final class LegendMatch {
@@ -175,7 +227,7 @@ FOR_PRELOAD = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("source", type=Path, help="bitchord-patches-v2.2.mpp")
-    parser.add_argument("output", type=Path, nargs="?", default=Path("bitchord-patches-v2.6.mpp"))
+    parser.add_argument("output", type=Path, nargs="?", default=Path("bitchord-patches-v2.7.mpp"))
     for name in ("morphe", "r8", "android", "json"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--java-home", type=Path, default=os.environ.get("JAVA_HOME"))
@@ -209,10 +261,11 @@ def main():
                 "--lib", args.android, "--classpath", library, "--output", out, *classes)
             return out / "classes.dex"
 
-        tested = compile_with(STUBS | FOR_TEST, "test", ("HeadStart", "PieceOrder", "Titles", "HeadStartTest"), args.json)
+        tested = compile_with(STUBS | FOR_TEST, "test", ("HeadStart", "PieceOrder", "Titles", "Picks", "HeadStartTest", "PicksTest"), args.json)
+        run("java", "-cp", classpath(tested, args.json), "app.bitchord.telegram.PicksTest")
         run("java", "-cp", classpath(tested, args.json), "app.bitchord.telegram.HeadStartTest")
 
-        ours = ("HeadStart", "PieceOrder", "Preload", "Titles")
+        ours = ("HeadStart", "PieceOrder", "Picks", "Preload", "Titles")
         built = compile_with(STUBS | FOR_PRELOAD, "app", ours, args.android, args.json)
         added = sorted(
             c for c in (built / "app/bitchord/telegram").glob("*.class") if c.stem.split("$")[0] in ours
@@ -241,7 +294,7 @@ def main():
                     data = (work / changed[item.filename]).read_bytes()
                 elif item.filename == MANIFEST:
                     assert data.count(b"Version: v2.2\r\n") == 1, "not v2.2"
-                    data = data.replace(b"Version: v2.2\r\n", b"Version: v2.6\r\n")
+                    data = data.replace(b"Version: v2.2\r\n", b"Version: v2.7\r\n")
                 out.writestr(copy.copy(item), data, compress_type=item.compress_type)
                 if item.filename == PATCH:
                     also = copy.copy(item)
