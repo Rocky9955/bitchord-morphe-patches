@@ -5,7 +5,7 @@ they do now, above all the **fast start**: archived songs play in lossless almos
 
 Repository: <https://github.com/Rocky9955/bitchord-morphe-patches>. All paths here start at its root.
 
-Written on 26 December 2026 for patches v2.6 and BitChord 1.12, the newest at that time. Nothing here has been
+Written on 26 December 2026 for patches v2.7 and BitChord 1.12, the newest at that time. Nothing here has been
 tried on a newer BitChord, because there was none.
 
 ## Done means
@@ -14,7 +14,7 @@ All of these, on the new version **and** on 1.12:
 
 1. `patch` ends without a failed patch, and every line that says "skipped" or "has no" is explained.
 2. The hook list has every line of the reference list, or you can say what replaces a missing one.
-3. `tools/check_on_phone.py` reports 0 problems, and `tools/title_test.py` 0 wrong.
+3. `tools/check_on_phone.py` reports 0 problems, `tools/title_test.py` 0 wrong, and `tools/playlist_test.py` 13 checks ok.
 4. The log of the patch says `Songs next in line wait for their Telegram copy`.
 5. `tools/latency.py` says `ok` for "next" and "tapped", with 10 or more archived songs each, on a real phone.
 6. The owner's Telegram login survived the update.
@@ -111,9 +111,9 @@ universal patch does in a `LegacyHooks` method, you can also replace that method
 
 ### 5. Prove it, then measure it
 
-1. `build.py` runs `HeadStartTest` first. All checks must pass.
+1. `build.py` runs `PicksTest` and `HeadStartTest` first. All checks must pass.
 2. Patch 1.12 and the new version again. 1.12 must give the same hook list as before.
-3. Run both with a phone connected. They install nothing, need no root and take half a minute each:
+3. Run these with a phone connected. They install nothing, need no root and take half a minute each:
 
    ```bash
    python3 tools/check_on_phone.py universal.apk --r8 r8.jar --android android.jar --java-home JDK
@@ -138,7 +138,7 @@ Nothing public may name the owner's bots, groups, channels or server. That inclu
 
 Median seconds from choosing a song until it plays in lossless, from BitChord's own log, one phone, mobile data:
 
-| | v2.4 | v2.5 and v2.6 | Limit in `latency.py` |
+| | v2.4 | v2.5 to v2.7 | Limit in `latency.py` |
 | --- | --- | --- | --- |
 | Next song in the queue | 1.45 | **0.15** | 0.3 |
 | Song tapped in the search | 1.83 | **0.94** | 1.2 |
@@ -220,6 +220,29 @@ Names on the left are those in the `skipped "..."` messages. `tools/hooks-1.12-*
 | Playback statistics, Format legend, Sources row, Addon update check | `PlayerControlsKt`, `SongTextKt`, `SourcesScreenKt`, `SourceConfig` | Only what is shown |
 
 In the regular patch, a failure of any of them fails the whole patch. `hold()` is the only exception.
+
+## The "Picked for you" playlist
+
+The archiver makes a list of about 120 songs every morning (`GET <webhook>/picks?day=<the day we have>`). `Picks.java`
+keeps it as a playlist in BitChord's Library, always with the same ID. `Picks.check()` runs when BitChord comes to the
+front and when the archiver connects (edits of `TelegramLifecycle.onActivityResumed()` and
+`TelegramBridge.syncMappingsFromServer()`), and asks at most every 15 minutes.
+
+| Way in | Needs from BitChord | If it is lost |
+| --- | --- | --- |
+| `show()`: into the running app | `LocalPlaylistStore._playlists`, `LocalPlaylist(id, title, songs)`, and the constructor of `Song` that fills in default values. New fields of `Song` are no problem | The playlist appears after the next start. The log says `this BitChord can't take a playlist while it runs` |
+| `store()`: into the saved playlists | Preferences `bitchord_local_playlists`, key `playlists_json` | No playlist. The log says `keeps its playlists in another place` |
+
+BitChord has to go on reading what its earlier versions saved, so `store()` should outlive `show()`. If BitChord moves its
+playlists, look at how it takes over the old ones and write the new form. `PicksTest` puts the playlist into 15 made-up
+versions; add the new one's shape there. `tools/playlist_test.py` does it in the real app's code:
+
+```bash
+python3 tools/playlist_test.py universal.apk --r8 r8.jar --android android.jar --java-home JDK
+```
+
+The songs are ordinary BitChord songs with their YouTube IDs, not Telegram ones. So covers, history and the fast start work
+as for any archived song.
 
 ## Song titles
 
